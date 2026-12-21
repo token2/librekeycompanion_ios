@@ -140,23 +140,26 @@ enum Cbor {
     }
 
     private static func encodeMap(_ out: inout Data, _ map: [MapKey: Value]) {
-        // CTAP canonical: int keys sorted by value. (All CTAP request maps use int
-        // keys.) Text-keyed maps are sorted by encoded-key bytes per RFC 7049 — but
-        // CTAP requests never use those, so int-sort suffices here.
-        let entries = map.sorted { lhs, rhs in
-            switch (lhs.key, rhs.key) {
-            case (.int(let a), .int(let b)): return a < b
-            case (.text(let a), .text(let b)): return a < b
-            case (.int, .text): return true
-            case (.text, .int): return false
+        // CTAP2 canonical CBOR (CTAP 2.x §8, RFC 7049 §3.9): keys are ordered by
+        // their *encoded* form — shorter encoding first, then bytewise. Sorting ints
+        // by numeric value is wrong as soon as negative keys appear: a COSE_Key must
+        // go out as 1, 3, -1, -2, -3, not -3, -2, -1, 1, 3. Strict authenticators
+        // (e.g. FIDO2Applet on Java Card) reject the latter with 0x26 on clientPIN.
+        // Mirrors Cbor.kt in the Android app.
+        let entries: [(key: Data, value: Value)] = map.map { k, v in
+            var kb = Data()
+            switch k {
+            case .int(let i): encodeInto(&kb, i >= 0 ? .uint(UInt64(i)) : .nint(Int64(i)))
+            case .text(let t): encodeInto(&kb, .text(t))
             }
+            return (kb, v)
+        }.sorted { lhs, rhs in
+            if lhs.key.count != rhs.key.count { return lhs.key.count < rhs.key.count }
+            return lhs.key.lexicographicallyPrecedes(rhs.key)
         }
         writeHead(&out, 5, UInt64(entries.count))
         for e in entries {
-            switch e.key {
-            case .int(let i): encodeInto(&out, i >= 0 ? .uint(UInt64(i)) : .nint(Int64(i)))
-            case .text(let t): encodeInto(&out, .text(t))
-            }
+            out.append(e.key)
             encodeInto(&out, e.value)
         }
     }
