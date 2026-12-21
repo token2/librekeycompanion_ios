@@ -36,6 +36,29 @@ final class CborTests: XCTestCase {
         XCTAssertEqual(hex(Cbor.encode(.map(map))), "a2016161024101")
     }
 
+    func testCoseKeyCanonicalOrdering() {
+        // Issue #5: COSE_Key (EC2, P-256, alg -25) must be ordered by encoded key:
+        // 1 (01), 3 (03), -1 (20), -2 (21), -3 (22) — not numerically.
+        let x = Data(repeating: 0xAA, count: 2), y = Data(repeating: 0xBB, count: 2)
+        let cose: [Cbor.MapKey: Cbor.Value] = [
+            .int(-3): .bytes(y), .int(-2): .bytes(x), .int(-1): .uint(1),
+            .int(3): .nint(-25), .int(1): .uint(2),
+        ]
+        XCTAssertEqual(hex(Cbor.encode(.map(cose))),
+                       "a5" + "0102" + "033818" + "2001" + "2142aaaa" + "2242bbbb")
+    }
+
+    func testLengthFirstOrderingAcrossKeyTypes() {
+        // Shorter encoded key first, then bytewise:
+        // 10 (0a) < -1 (20) < 100 (1864) < "z" (617a) < "aa" (626161)
+        let map: [Cbor.MapKey: Cbor.Value] = [
+            .text("aa"): .null, .int(100): .null, .text("z"): .null,
+            .int(-1): .null, .int(10): .null,
+        ]
+        XCTAssertEqual(hex(Cbor.encode(.map(map))),
+                       "a5" + "0af6" + "20f6" + "1864f6" + "617af6" + "626161f6")
+    }
+
     func testDecodeRoundTrip() throws {
         let original: Cbor.Value = .map([.int(1): .text("a"), .int(2): .bytes(Data([1]))])
         let encoded = Cbor.encode(original)
