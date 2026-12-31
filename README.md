@@ -1,5 +1,6 @@
-# Libre Key Companion - iOS 
- 
+# Libre Key Companion - iOS
+
+
 
 
 An iOS (SwiftUI) port of [token2/librekeycompanion](https://github.com/token2/librekeycompanion), <img align="right" src="https://raw.githubusercontent.com/token2/librekeycompanion/refs/heads/main/logo.svg"><br><br>
@@ -7,40 +8,41 @@ a manufacturer-agnostic manager for hardware security keys.
 
 
 
-> **Scope:** This is the **NFC-reachable subset** of the original Android app.
-> See *Platform constraints* below for why a 1:1 port is not possible on iOS (yet).
+> **Scope:** manages keys over **NFC** and **USB-C**. OATH, Token2 OTP and FIDO2
+> management all work over both transports; the USB path adds the multi-touch
+> flows (e.g. fingerprint enrollment) that NFC can't hold a session for.
+> See *Transports* below for the one iOS limitation and how it's worked around.
 
 
 
 
+## Transports (read this first)
 
-## Platform constraints (read this first)
+The app talks to keys over two transports, abstracted behind a single
+`KeyTransport` protocol so the applet layers don't care which is in use:
 
-The Android app talks to keys over **two** transports: NFC (ISO-DEP) and USB-C
-(CCID for smart-card applets, CTAPHID for FIDO2). iOS only allows one of these
-for third-party apps:
+| Transport | API | iOS | Notes |
+|-----------|-----|:---:|-------|
+| NFC ISO-7816 APDUs | CoreNFC `NFCISO7816Tag` | ✅ | Raw APDU exchange, GET RESPONSE chaining, extended length. One operation per tap. |
+| USB-C CCID smart-card | CryptoTokenKit `TKSmartCard` (iOS 16.1+) | ✅ | Arbitrary APDUs to the CCID applets: OATH, Token2 OTP, PIV, OpenPGP — **and FIDO2** (see below). |
+| USB-C CTAPHID | — | ❌ | iOS exposes no third-party CTAPHID/USB-HID access. This is *why* USB FIDO2 is tunnelled over CCID instead. |
 
-| Transport | Android | iOS | Reason |
-|-----------|:-------:|:---:|--------|
-| NFC ISO7816 APDUs | ✅ | ✅ | CoreNFC `NFCISO7816Tag` exposes raw APDU exchange |
-| USB-C (CCID smart-card) | ✅ | 🟧 | Via TKSmartCard (external CCID reader / supported accessory); used by Token2 fingerprint unlock |
-| USB-C (CTAPHID for FIDO2) | ✅ | ❌ | No third-party CTAPHID/USB-HID access on iOS |
+iOS gives third-party apps no CTAPHID, and on a Token2 key the FIDO applet isn't
+selectable on the CCID interface either (`SELECT` answers `6A81`). So **FIDO2 over
+USB is carried as CTAP2 tunnelled through the Token2 OTP applet** over the
+`TKSmartCard` session (firmware **R3.4+**, independent of the OTP password lock).
+This tunnel is implemented in the in-tree, open-source **`Token2USBFido`** Swift
+package and wired in through a `UsbFidoProvider`; nothing above the `CtapChannel`
+protocol needs to know whether a key is on NFC or USB.
 
-So **most USB functionality is on hold for now**, and in this source tree FIDO2 is
-limited to the CTAP2 *NFC APDU* binding (no CTAPHID). Token2 **fingerprint unlock**
-for OTP works over a CCID smart-card session (`TKSmartCard`) and is therefore
-**USB-only**.
-
-The CTAP layer talks through a `CtapChannel` (`FIDO/CTAP/CtapChannel.swift`). A
-build can register a `UsbFidoProvider` that supplies a channel for keys plugged in
-over USB-C; with one registered, every FIDO2 action — including fingerprint
-**enrollment**, which needs a session held open across touches — also works over
-USB for the keys that provider supports. The App Store build of this app ships such
-a provider for Token2 keys; the open-source build registers none, so FIDO2 there
-stays on NFC.
+Because a USB (`TKSmartCard`) session **stays open** while the user interacts with
+the key, multi-touch flows work over USB that NFC can't do — notably FIDO2
+**fingerprint enrollment** and Token2 OTP **fingerprint unlock**, where the key
+must stay powered across touches. Over NFC each operation is a separate short
+session, so those flows are USB-only.
 
 ### To run on a device
-1. A **Apple Developer account** (NFC entitlements required).
+1. An **Apple Developer account** (NFC entitlements required).
 2. Apple must grant the **Near Field Communication Tag Reading** capability on the App ID.
 3. `Info.plist` provides `NFCReaderUsageDescription`; the entitlements file lists
    every AID under `...iso7816.select-identifiers`. Keep that list in sync with
@@ -55,8 +57,9 @@ stays on NFC.
 Or simply install it from the App Store.
 
 
-NFC ISO7816 does **not** work in the iOS Simulator — test on a physical iPhone
-(iPhone 7 or newer).
+NFC ISO-7816 and USB CryptoTokenKit do **not** work in the iOS Simulator — test on
+a physical iPhone (iPhone 7 or newer; USB-C smart-card access needs a USB-C iPhone
+and iOS 16.1+).
 
 ## Status by module
 
@@ -64,32 +67,56 @@ NFC ISO7816 does **not** work in the iOS Simulator — test on a physical iPhone
 |--------|-------|-------|
 | OATH (TOTP/HOTP) | ✅ Implemented | List, live codes, add (QR + paste), delete (swipe), touch-required, HOTP counter, password-protected applets (VALIDATE unlock). Core verified against RFC 4226/6238; PUT/DELETE/VALIDATE framing tested against the YKOATH spec; PBKDF2 against RFC 6070 |
 | Transport (NFC) | ✅ Implemented | APDU + GET RESPONSE chaining, extended length |
+| Transport (USB-C CCID) | ✅ Implemented | `TKSmartCard` via CryptoTokenKit; auto-read on plug-in (slot polling), session held open across touches |
 | MDS | ✅ Implemented | 102-entry bundled starter set + in-app update that fetches the live MDS3 JWT blob from mds3.fidoalliance.org. Info tab shows entry count, source, last-updated, and an update button. Resolves AAGUID→model/certification in the FIDO2 tab. Ported from fido/MdsRepository.kt |
-| FIDO2 mgmt | ✅ Implemented (NFC; USB via provider) | Full management UI: getInfo, PIN retries, set/change PIN, raise minimum PIN length, alwaysUV toggle, list/delete passkeys, list/rename/delete fingerprints, FIDO2 reset. Fingerprint enrollment needs a USB channel (see Platform constraints). CBOR + PIN/UV v1/v2 crypto ported from `fido/ctap/` |
+| FIDO2 mgmt | ✅ Implemented (NFC + USB) | Full management UI: getInfo, PIN retries, set/change PIN, raise minimum PIN length, alwaysUV toggle, list/delete passkeys, list/rename/delete fingerprints, FIDO2 reset. Over NFC via the ISO-7816 CTAP binding; over USB via the `Token2USBFido` OTP-applet tunnel. Fingerprint **enrollment** needs a USB session (see Transports). CBOR + PIN/UV v1/v2 crypto ported from `fido/ctap/` |
+| Token2 OTP | ✅ Implemented | Auto-detected on scan. Read + manual-entry form (issuer/account/secret/algorithm/period/digits/touch) with QR populating editable fields, plus write/delete. On firmware **R3.4+**, also set/change/remove the on-device **OTP PIN** (privacy protection) and unlock PIN-protected codes for view/add/delete. **Fingerprint unlock** (Bio keys, **USB only**) lets a fingerprint touch unlock protected codes as an alternative to the PIN — for read, add, and delete — and can be enabled/disabled from the key menu. ECDH-P256/AES crypto + codec ported from `token2/`, validated against spec §10.1/§10.2; the PIN session crypto (HMAC-SHA256 ladder, AES-CBC verify/set/change) validated against the reference vectors in `Token2PinCryptoTests`, and the fingerprint EncConfig/capture-poll (§1.14/§1.20) in `Token2FingerprintTests` |
 | OpenPGP (read) | 🟧 Skeleton | Needs Application-Related-Data BER-TLV parser |
 | PIV (read) | 🟧 Skeleton | Needs DER/X.509 parser from `piv/` |
-| Token2 OTP | ✅ Implemented | Auto-detected on scan. Read + manual-entry form (issuer/account/secret/algorithm/period/digits/touch) with QR populating editable fields, plus write/delete. On firmware **R3.4+**, also set/change/remove the on-device **OTP PIN** (privacy protection) and unlock PIN-protected codes for view/add/delete. **Fingerprint unlock** (Bio keys, **USB only**) lets a fingerprint touch unlock protected codes as an alternative to the PIN — for read, add, and delete — and can be enabled/disabled from the key menu. ECDH-P256/AES crypto + codec ported from `token2/`, validated against spec §10.1/§10.2; the PIN session crypto (HMAC-SHA256 ladder, AES-CBC verify/set/change) validated against the reference vectors in `Token2PinCryptoTests`, and the fingerprint EncConfig/capture-poll (§1.14/§1.20) in `Token2FingerprintTests` |
 
 Skeletons SELECT the correct AID and frame the right APDUs; the parsers/crypto
 marked `PORTING NOTE` must be ported and re-validated against the same spec
 vectors the original uses before they are trusted. They currently throw a clear
 "not yet ported" error rather than returning unverified data.
 
+## How FIDO2 reaches the key
+
+FIDO2 commands go through a `CtapChannel` (`FIDO/CTAP/CtapChannel.swift`), which
+has two implementations:
+
+- **`StandardCtapChannel`** — the ISO-7816 CTAP binding: SELECT the FIDO AID
+  (`A0000006472F0001`), then `80 10 00 00` + command byte + CBOR. This is what
+  **NFC** uses, and works on any FIDO2 key.
+- **Token2 USB tunnel** (`Token2USBFido` package + `Token2UsbFidoProvider`) — for
+  a key attached over USB-C, where the standard binding isn't reachable. CTAP2 is
+  tunnelled through the Token2 OTP applet (`F00000014F747001`):
+  `CLA 80 / INS C5 / P1P2 03 00`, body = CTAP command byte + CBOR, response = CTAP
+  status byte + CBOR. A vendor variant (`P1P2 02 0A`) applies `setMinPINLength` to
+  the alphanumeric minimum.
+
+At launch `UsbFido.registerBuiltIns()` registers the provider; it recognises a key
+by its CryptoTokenKit slot name (`TOKEN2…`, since iOS exposes no USB VID/PID) and
+confirms with a tunnelled `getInfo` before claiming it. If no provider matches, or
+the key is on NFC, FIDO2 falls back to the standard binding.
+
 ## Layout
 
 ```
 LibreKeyCompanion/
-├── App/            App entry point + KeySession (NFC coordinator)
-├── Transport/      APDU, KeyTransport protocol, NFCTransport (CoreNFC)
+├── App/            App entry point + KeySession (transport coordinator)
+├── Transport/      APDU, KeyTransport protocol, NFCTransport (CoreNFC),
+│                   CCIDTransport (CryptoTokenKit), USBMonitor
 ├── OATH/           RFC 4226/6238 core, YKOATH applet, Base32, otpauth, TLV
-├── Token2/         Token2 on-device OTP (skeleton)
-├── FIDO/CTAP/      CTAP2-over-NFC management (skeleton)
+├── Token2/         Token2 on-device OTP (PIN + fingerprint)
+├── FIDO/CTAP/      CTAP2 client, CtapChannel (NFC binding + USB provider hook)
 ├── OpenPGP/        OpenPGP card read-only (skeleton)
 ├── PIV/            PIV read-only (skeleton)
 ├── MDS/            FIDO metadata model + repository
 ├── UI/             SwiftUI: Info / OTP / FIDO2 tabs
 └── Resources/      Info.plist, entitlements, asset catalog
-LibreKeyCompanionTests/   Spec-vector tests (RFC 4226/6238, Base32, TLV, APDU)
+Token2USBFido/            Swift package: CTAP2-over-OTP USB tunnel for Token2 keys
+LibreKeyCompanionTests/   Spec-vector tests (RFC 4226/6238, Base32, TLV, APDU,
+                          Token2 PIN/fingerprint crypto)
 ```
 
 ## Screenshots
@@ -123,7 +150,9 @@ IMF (0x7A), and the DELETE name TLV — against the
 vectors, HMAC-SHA1 against RFC 2202, and the VALIDATE handshake — request framing,
 mutual-authentication check, and the 6982-means-locked mapping — against a scripted
 mock card. The HOTP/TOTP math and the IMF/property encoding were additionally
-cross-checked against Python during development.
+cross-checked against Python during development. The Token2 PIN session crypto and
+the fingerprint EncConfig/capture-poll are pinned by `Token2PinCryptoTests` and
+`Token2FingerprintTests`.
 
 ## Password-protected OATH
 
@@ -136,7 +165,7 @@ over a random challenge before trusting the channel.
 The password is **not** a PIN — a wrong attempt consumes no retry counter and
 cannot lock the key. The derived key is held in memory for the session only
 (never written to disk, cleared when a USB key is unplugged), so consecutive taps
-don't re-prompt. Because each iOS operation is its own NFC session, entering the
+don't re-prompt. Because each NFC operation is its own session, entering the
 password resumes the interrupted operation on the next tap.
 
 ## Adding credentials
@@ -144,7 +173,7 @@ password resumes the interrupted operation on the next tap.
 The OTP tab adds credentials by **QR scan** (AVFoundation, needs
 `NSCameraUsageDescription` + a physical device) or by pasting an `otpauth://`
 URI, with an optional **require-touch** toggle. Deleting is swipe-to-delete on a
-credential row. Each operation is one NFC tap.
+credential row. Over NFC each operation is one tap.
 
 ## Brand assets
 
@@ -152,9 +181,7 @@ The app icon (`Assets.xcassets/AppIcon.appiconset/icon-1024.png`) and the in-app
 logo (`Assets.xcassets/Logo.imageset`) are rasterized from the original Token2
 `logo.svg`. The app icon is rendered full-bleed (squared corners, no alpha) so
 iOS applies its own corner mask; the in-app logo keeps the rounded-square form
-and transparency.  
-
-## TODO
+and transparency.
 
 ## License
 
