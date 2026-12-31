@@ -2,9 +2,7 @@
 import Foundation
 import Token2USBFido
 
-/// Adapter between the app's CTAP layer and the Token2USBFido package. Only
-/// compiled when that package is linked (App Store builds); the open-source
-/// build leaves `UsbFido.provider` empty and keeps FIDO2 on NFC.
+/// Adapter between the app's CTAP layer and the optional Token2USBFido package.
 final class Token2UsbFidoProvider: UsbFidoProvider {
     func channel(for transport: KeyTransport, slotName: String?) async -> CtapChannel? {
         guard Token2USBFido.isCandidateSlot(slotName) else { return nil }

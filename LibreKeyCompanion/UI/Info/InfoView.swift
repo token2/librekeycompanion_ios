@@ -12,8 +12,7 @@ struct InfoView: View {
     @State private var showPgp = false
     @State private var showChannels = false
 
-    /// This build can manage FIDO2 over USB-C for the keys its provider supports.
-    private var usbFidoBuild: Bool { UsbFido.provider != nil }
+    private var usbFidoBuild: Bool { CCIDTransport.isAvailable }
     private var fidoTransportNote: String {
         usbFidoBuild ? "FIDO2 is read over NFC, or over USB-C on supported keys." : "FIDO2 is read over NFC only."
     }
@@ -152,7 +151,7 @@ struct InfoView: View {
                 Section {
                     Text(usbFidoBuild
                          ? "Over USB-C, iOS doesn't expose the FIDO2 interface keys normally use; supported keys are managed through their smart-card interface instead. All other applets work over NFC or USB-C."
-                         : "FIDO2 uses the key's CTAPHID interface, which iOS only exposes over NFC. All other applets work over NFC or USB-C.")
+                         : "Use NFC to manage FIDO2 on this device.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

@@ -7,9 +7,8 @@ import CryptoTokenKit
 ///
 /// iOS 16.1+ exposes USB-CCID-class smart cards through CryptoTokenKit, letting a
 /// third-party app send arbitrary APDUs — exactly what the CCID-interface applets
-/// need (OATH, Token2 OTP, PIV, OpenPGP). The standard FIDO2 binding is not
-/// reachable here (the FIDO applet sits on the key's CTAPHID interface, which iOS
-/// doesn't expose); FIDO2 over USB needs a `UsbFidoProvider`, otherwise use NFC.
+/// need (OATH, Token2 OTP, PIV, OpenPGP). FIDO2 works here when the key
+/// exposes the FIDO applet on CCID or supports a vendor tunnel.
 ///
 /// The Android app used the raw USB Host API (`USB_DEVICE_ATTACHED` + bulk
 /// transfer); on iOS the OS owns the CCID driver and we talk through `TKSmartCard`,
