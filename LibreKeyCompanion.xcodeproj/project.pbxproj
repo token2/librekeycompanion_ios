@@ -56,6 +56,7 @@
 		F2B5E6797CE6BAEB11683B5A /* Token2UsbFidoProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 872BD005A661457099924183 /* Token2UsbFidoProvider.swift */; };
 		F39CA3551C2AA894E5A7F735 /* AddEntryForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE0B4F9E0A4CE598E7AF5C39 /* AddEntryForm.swift */; };
 		F986A86B1E46502ED3E7C528 /* YKOATHFramingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B6AB424B8AFC4374953DCE5 /* YKOATHFramingTests.swift */; };
+		B6F9CFF503FD4AA5A685C57D /* UsbFidoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C82DEC798D5423A92A2225B /* UsbFidoTests.swift */; };
 		FB0DDD9BDC112F14CB10DAF2 /* MDSRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C33A3D1DCDD1F00E056B59A /* MDSRepository.swift */; };
 /* End PBXBuildFile section */
 
@@ -79,6 +80,7 @@
 		11A862007CFE9BD46F93D34A /* PinTextField.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PinTextField.swift; sourceTree = "<group>"; };
 		148D47A1DFB96A5CB421F386 /* OATHCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OATHCoreTests.swift; sourceTree = "<group>"; };
 		2B6AB424B8AFC4374953DCE5 /* YKOATHFramingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YKOATHFramingTests.swift; sourceTree = "<group>"; };
+		2C82DEC798D5423A92A2225B /* UsbFidoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsbFidoTests.swift; sourceTree = "<group>"; };
 		2CD8490FC5D1E6306C920DEA /* Token2CodecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Token2CodecTests.swift; sourceTree = "<group>"; };
 		31B7D4FA9604D4CA8CDD5565 /* LibreKeyCompanionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibreKeyCompanionApp.swift; sourceTree = "<group>"; };
 		396B942EFED4FD0BAAA7CC19 /* Token2PinSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Token2PinSheet.swift; path = LibreKeyCompanion/UI/OTP/Token2PinSheet.swift; sourceTree = "<group>"; };
@@ -179,6 +181,7 @@
 				F9A431E2DC7C3719390C1E9B /* OATHPasswordTests.swift */,
 				2CD8490FC5D1E6306C920DEA /* Token2CodecTests.swift */,
 				2B6AB424B8AFC4374953DCE5 /* YKOATHFramingTests.swift */,
+				2C82DEC798D5423A92A2225B /* UsbFidoTests.swift */,
 			);
 			path = LibreKeyCompanionTests;
 			sourceTree = "<group>";
@@ -493,6 +496,7 @@
 				0139948BF82BA5D53CA87EAA /* OATHPasswordTests.swift in Sources */,
 				E51D4D40DE6AEE07EB55E23E /* Token2CodecTests.swift in Sources */,
 				F986A86B1E46502ED3E7C528 /* YKOATHFramingTests.swift in Sources */,
+				B6F9CFF503FD4AA5A685C57D /* UsbFidoTests.swift in Sources */,
 				40BB6681FD5BE0E672C1F9C2 /* Token2PinCryptoTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

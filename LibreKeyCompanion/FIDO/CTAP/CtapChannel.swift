@@ -2,11 +2,8 @@ import Foundation
 
 /// How CTAP2 commands reach the authenticator.
 ///
-/// The open-source build only ships `StandardCtapChannel`: the ISO 7816 CTAP
-/// binding (`80 10 00 00` on the FIDO AID), which is what NFC uses. Other
-/// channels can be supplied at runtime through `UsbFido.provider` — for example a
-/// vendor channel that carries CTAP over a key's USB smart-card interface. Nothing
-/// above this protocol needs to know which channel is in use.
+/// NFC and keys exposing the FIDO applet over USB CCID use the standard
+/// ISO 7816 binding. A USB provider can supply a vendor channel instead.
 protocol CtapChannel: AnyObject {
     /// Activate whatever applet the channel talks through. Called once per
     /// operation, before the first command.
@@ -40,11 +37,12 @@ extension CtapChannel {
 }
 
 /// The ISO 7816 CTAP binding: SELECT the FIDO AID, then `80 10 00 00` with the
-/// CTAP command byte + CBOR as the body. Works over NFC on every FIDO2 key.
+/// CTAP command byte + CBOR as the body. Used over NFC and USB CCID.
 final class StandardCtapChannel: CtapChannel {
     static let fidoAid = Data([0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01])
 
     private let transport: KeyTransport
+    private var selectedByProbe = false
     let holdsSession: Bool
 
     init(transport: KeyTransport) {
@@ -52,7 +50,24 @@ final class StandardCtapChannel: CtapChannel {
         self.holdsSession = transport is CCIDTransport
     }
 
+    static func probeUSB(_ transport: KeyTransport) async throws -> StandardCtapChannel? {
+        let channel = StandardCtapChannel(transport: transport)
+        do {
+            try await channel.select()
+        } catch KeyError.unexpectedStatus(let sw) where sw == APDUStatus.fileNotFound
+            || sw == APDUStatus.fidoNotOnThisInterface || sw == APDUStatus.instructionNotSupported {
+            return nil
+        }
+        channel.selectedByProbe = true
+        return channel
+    }
+
     func select() async throws {
+        // The probe already selected FIDO for the first operation in this session.
+        if selectedByProbe {
+            selectedByProbe = false
+            return
+        }
         try await transport.selectApplet(aid: StandardCtapChannel.fidoAid)
     }
 
@@ -64,21 +79,27 @@ final class StandardCtapChannel: CtapChannel {
     }
 }
 
-/// Supplies a CTAP channel for a key attached over USB (CryptoTokenKit), where
-/// the standard binding isn't reachable because the FIDO applet is only exposed
-/// on the key's HID interface.
+/// Supplies a vendor CTAP channel for a key attached over USB (CryptoTokenKit).
 protocol UsbFidoProvider: AnyObject {
     /// Return a channel if this provider recognises and supports the attached
-    /// key, or nil to leave FIDO2 on NFC. `slotName` is the CryptoTokenKit slot
+    /// key, or nil to try standard CCID. `slotName` is the CryptoTokenKit slot
     /// (reader) name. The provider may exchange APDUs to identify the key; the
     /// transport is already connected and stays owned by the caller.
     func channel(for transport: KeyTransport, slotName: String?) async -> CtapChannel?
 }
 
-/// Registry for the optional USB FIDO2 provider. Empty in the open-source
-/// build, so FIDO2 stays NFC-only there.
+/// Resolve the channel before dispatching an operation. Never retry a command
+/// over a different channel after it has reached the key.
 enum UsbFido {
     static var provider: UsbFidoProvider?
+
+    static func channel(for transport: KeyTransport, slotName: String?,
+                        provider: UsbFidoProvider? = UsbFido.provider) async throws -> CtapChannel? {
+        if let channel = await provider?.channel(for: transport, slotName: slotName) {
+            return channel
+        }
+        return try await StandardCtapChannel.probeUSB(transport)
+    }
 
     /// Called once at launch. Registers any provider compiled into this build.
     static func registerBuiltIns() {

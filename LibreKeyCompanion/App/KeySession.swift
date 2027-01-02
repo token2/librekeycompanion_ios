@@ -70,8 +70,7 @@ final class KeySession: ObservableObject {
     }
 
     /// Connection transport for CCID-interface applets (OATH, Token2, PIV, PGP).
-    /// FIDO2 follows it only when a `UsbFidoProvider` accepts the attached key;
-    /// otherwise FIDO2 uses NFC.
+    /// USB FIDO2 uses a vendor channel or the standard FIDO applet when present.
     enum TransportMode: String { case nfc, usb }
     @Published var transportMode: TransportMode = .nfc
     /// Whether a USB smart-card key is currently attached (for enabling the option).
@@ -143,7 +142,7 @@ final class KeySession: ObservableObject {
     @Published var fidoMessage: String?
     @Published var fidoError: String?
     @Published var fidoBusy = false
-    /// True when the last FIDO2 operation ran over USB (vendor channel).
+    /// True when the last FIDO2 operation ran over USB.
     @Published var fidoOverUSB = false
     /// The channel used last can set a separate alphanumeric PIN minimum.
     @Published var fidoSupportsAlphaMinPin = false
@@ -161,6 +160,7 @@ final class KeySession: ObservableObject {
     /// A USB reset is waiting for the key to be unplugged and plugged back in.
     @Published var fidoResetArmed = false
     private var fidoResetArmedAt: Date?
+    private var fidoResetSlot: String?
 
     /// Session-only remembered FIDO PIN — held in memory for convenience so
     /// consecutive operations don't each re-prompt. NEVER persisted to disk.
@@ -277,7 +277,6 @@ final class KeySession: ObservableObject {
         do {
             let transport = try await makeCCIDTransport(alert: "Hold your key near the phone to read what it supports.")
             defer { transport.invalidate(message: "Done.") }
-            let isUSB = transport is CCIDTransport
 
             token2Present = await Token2OTPApplet(transport: transport).isPresent()
 
@@ -303,10 +302,8 @@ final class KeySession: ObservableObject {
                 try? await readOATH(transport: transport)
             }
 
-            // Over USB the standard FIDO2 binding isn't reachable (CTAPHID). Probe
-            // through a registered USB provider if there is one; otherwise unknown.
-            if isUSB {
-                if let channel = await usbFidoChannel(transport) {
+            if let usb = transport as? CCIDTransport {
+                if let channel = try? await UsbFido.channel(for: usb, slotName: usb.slotName) {
                     do {
                         let info = try await FIDOApplet(channel: channel).getInfo()
                         fidoPresent = true
@@ -550,8 +547,9 @@ final class KeySession: ObservableObject {
     /// if a flag byte claims otherwise.
     private func refreshFingerprintAvailability(_ applet: Token2OTPApplet) async {
         var sensor: Bool?
-        // 1. FIDO2 getInfo over USB through the build's provider (same session).
-        if let channel = await usbFidoChannel(applet.transport) {
+        // 1. Keep this OTP-specific check on the vendor channel.
+        if let usb = applet.transport as? CCIDTransport,
+           let channel = await UsbFido.provider?.channel(for: usb, slotName: usb.slotName) {
             sensor = (try? await FIDOApplet(channel: channel).getInfo())?.supportsBioEnroll
             try? await applet.select()   // back to the OTP applet before PIN commands
         }
@@ -955,28 +953,27 @@ final class KeySession: ObservableObject {
 
     // MARK: - FIDO2 operations
 
-    /// A FIDO2 channel over an already-connected USB transport, if this build has
-    /// a provider and it accepts the attached key.
-    private func usbFidoChannel(_ transport: KeyTransport) async -> CtapChannel? {
-        guard let provider = UsbFido.provider, let usb = transport as? CCIDTransport else { return nil }
-        return await provider.channel(for: usb, slotName: usb.slotName)
-    }
-
-    /// Run a FIDO operation over USB when a provider accepts the attached key,
-    /// otherwise over one NFC tap. `op` receives a connected applet.
-    private func runFido(_ alert: String, _ op: @escaping @MainActor (FIDOApplet) async throws -> Void) async {
+    /// Resolve USB support before running the operation. An armed USB reset
+    /// must never move to a different reader or an NFC tap.
+    private func runFido(_ alert: String, requiredSlot: String? = nil,
+                         _ op: @escaping @MainActor (FIDOApplet) async throws -> Void) async {
         fidoBusy = true; fidoError = nil; fidoMessage = nil
         defer { fidoBusy = false }
 
         var nfcAlert = alert
-        if transportMode == .usb, CCIDTransport.isAvailable, UsbFido.provider != nil {
+        if transportMode == .usb, CCIDTransport.isAvailable {
             let usb = CCIDTransport()
             var channel: CtapChannel?
             do {
                 try await usb.connect()
-                channel = await usbFidoChannel(usb)
+                if let requiredSlot, usb.slotName != requiredSlot {
+                    throw KeyError.notConnected
+                }
+                channel = try await UsbFido.channel(for: usb, slotName: usb.slotName)
             } catch {
-                channel = nil
+                usb.invalidate()
+                fidoError = error.localizedDescription
+                return
             }
             if let channel {
                 fidoOverUSB = true
@@ -986,6 +983,10 @@ final class KeySession: ObservableObject {
             }
             usb.invalidate(message: nil)
             nfcAlert = "FIDO2 over USB isn't available for this key. " + alert
+        }
+        guard requiredSlot == nil else {
+            fidoError = "USB reset cancelled. Reconnect the original key and try again."
+            return
         }
 
         #if canImport(CoreNFC)
@@ -1122,8 +1123,13 @@ final class KeySession: ObservableObject {
     /// immediately. Over USB the key must be re-plugged first: this arms the reset
     /// and the USB monitor runs it as soon as the key is detected again.
     func fidoReset() async {
-        let usbProviderUsable = transportMode == .usb && CCIDTransport.isAvailable && UsbFido.provider != nil
-        if usbProviderUsable && fidoOverUSB {
+        if transportMode == .usb && fidoOverUSB {
+            let slots = CCIDTransport.availableSlotNames
+            guard slots.count == 1, let slot = slots.first else {
+                fidoError = "Connect only the key you want to reset."
+                return
+            }
+            fidoResetSlot = slot
             fidoError = nil
             fidoResetArmed = true
             fidoResetArmedAt = Date()
@@ -1134,6 +1140,7 @@ final class KeySession: ObservableObject {
     }
 
     func fidoCancelArmedReset() {
+        fidoResetSlot = nil
         fidoResetArmed = false
         fidoResetArmedAt = nil
         fidoMessage = "Reset cancelled."
@@ -1143,12 +1150,14 @@ final class KeySession: ObservableObject {
         let fresh = fidoResetArmedAt.map { Date().timeIntervalSince($0) < 120 } ?? false
         fidoResetArmed = false
         fidoResetArmedAt = nil
-        guard fresh else { fidoMessage = nil; usbCardReady = true; return }
-        await fidoResetNow(alert: "Hold your key near the phone to reset FIDO2.")
+        let slot = fidoResetSlot
+        fidoResetSlot = nil
+        guard fresh, let slot else { fidoMessage = nil; usbCardReady = true; return }
+        await fidoResetNow(alert: "Hold your key near the phone to reset FIDO2.", requiredSlot: slot)
     }
 
-    private func fidoResetNow(alert: String) async {
-        await runFido(alert) { applet in
+    private func fidoResetNow(alert: String, requiredSlot: String? = nil) async {
+        await runFido(alert, requiredSlot: requiredSlot) { applet in
             try await applet.reset()
             self.passkeys = []
             self.fingerprints = []

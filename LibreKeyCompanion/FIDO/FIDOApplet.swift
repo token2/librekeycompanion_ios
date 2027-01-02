@@ -3,7 +3,7 @@ import Foundation
 /// FIDO2 / CTAP2 *management* over a `CtapChannel`.
 ///
 /// Thin wrapper over `Ctap2Client`. By default the channel is the standard ISO
-/// 7816 CTAP binding (NFC). A build may register a `UsbFidoProvider` that
+/// 7816 CTAP binding (NFC or USB CCID). A build may register a `UsbFidoProvider` that
 /// supplies a channel for keys plugged in over USB-C; everything here works the
 /// same over either. Fingerprint capture needs `holdsSession` (USB).
 final class FIDOApplet {

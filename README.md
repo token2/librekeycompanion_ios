@@ -25,15 +25,15 @@ The app talks to keys over two transports, abstracted behind a single
 |-----------|-----|:---:|-------|
 | NFC ISO-7816 APDUs | CoreNFC `NFCISO7816Tag` | ✅ | Raw APDU exchange, GET RESPONSE chaining, extended length. One operation per tap. |
 | USB-C CCID smart-card | CryptoTokenKit `TKSmartCard` (iOS 16.1+) | ✅ | Arbitrary APDUs to the CCID applets: OATH, Token2 OTP, PIV, OpenPGP — **and FIDO2** (see below). |
-| USB-C CTAPHID | — | ❌ | iOS exposes no third-party CTAPHID/USB-HID access. This is *why* USB FIDO2 is tunnelled over CCID instead. |
+| USB-C CTAPHID | — | ❌ | iOS exposes no third-party CTAPHID/USB-HID access. USB FIDO2 requires a compatible CCID interface. |
 
-iOS gives third-party apps no CTAPHID, and on a Token2 key the FIDO applet isn't
-selectable on the CCID interface either (`SELECT` answers `6A81`). So **FIDO2 over
-USB is carried as CTAP2 tunnelled through the Token2 OTP applet** over the
-`TKSmartCard` session (firmware **R3.4+**, independent of the OTP password lock).
-This tunnel is implemented in the in-tree, open-source **`Token2USBFido`** Swift
-package and wired in through a `UsbFidoProvider`; nothing above the `CtapChannel`
-protocol needs to know whether a key is on NFC or USB.
+On USB, the app first checks for the **Token2 OTP tunnel** (firmware **R3.4+**,
+independent of the OTP password lock). This works even when selecting the FIDO
+applet directly would return `6A81`. If the provider is absent or declines the
+key, the app tries **standard FIDO over CCID** in the same smart-card session.
+This works with RS-Key and [compatible YubiKeys](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-fido.html)
+(firmware 5.8 or later) with FIDO2 and CCID enabled. For keys without either
+USB path, use NFC if supported.
 
 Because a USB (`TKSmartCard`) session **stays open** while the user interacts with
 the key, multi-touch flows work over USB that NFC can't do — notably FIDO2
@@ -69,7 +69,7 @@ and iOS 16.1+).
 | Transport (NFC) | ✅ Implemented | APDU + GET RESPONSE chaining, extended length |
 | Transport (USB-C CCID) | ✅ Implemented | `TKSmartCard` via CryptoTokenKit; auto-read on plug-in (slot polling), session held open across touches |
 | MDS | ✅ Implemented | 102-entry bundled starter set + in-app update that fetches the live MDS3 JWT blob from mds3.fidoalliance.org. Info tab shows entry count, source, last-updated, and an update button. Resolves AAGUID→model/certification in the FIDO2 tab. Ported from fido/MdsRepository.kt |
-| FIDO2 mgmt | ✅ Implemented (NFC + USB) | Full management UI: getInfo, PIN retries, set/change PIN, raise minimum PIN length, alwaysUV toggle, list/delete passkeys, list/rename/delete fingerprints, FIDO2 reset. Over NFC via the ISO-7816 CTAP binding; over USB via the `Token2USBFido` OTP-applet tunnel. Fingerprint **enrollment** needs a USB session (see Transports). CBOR + PIN/UV v1/v2 crypto ported from `fido/ctap/` |
+| FIDO2 mgmt | ✅ Implemented (NFC + USB) | Full management UI: getInfo, PIN retries, set/change PIN, raise minimum PIN length, alwaysUV toggle, list/delete passkeys, list/rename/delete fingerprints, FIDO2 reset. Over NFC via the ISO-7816 CTAP binding; over USB via the `Token2USBFido` OTP-applet tunnel or standard CCID. Fingerprint **enrollment** needs a USB session (see Transports). CBOR + PIN/UV v1/v2 crypto ported from `fido/ctap/` |
 | Token2 OTP | ✅ Implemented | Auto-detected on scan. Read + manual-entry form (issuer/account/secret/algorithm/period/digits/touch) with QR populating editable fields, plus write/delete. On firmware **R3.4+**, also set/change/remove the on-device **OTP PIN** (privacy protection) and unlock PIN-protected codes for view/add/delete. **Fingerprint unlock** (Bio keys, **USB only**) lets a fingerprint touch unlock protected codes as an alternative to the PIN — for read, add, and delete — and can be enabled/disabled from the key menu. ECDH-P256/AES crypto + codec ported from `token2/`, validated against spec §10.1/§10.2; the PIN session crypto (HMAC-SHA256 ladder, AES-CBC verify/set/change) validated against the reference vectors in `Token2PinCryptoTests`, and the fingerprint EncConfig/capture-poll (§1.14/§1.20) in `Token2FingerprintTests` |
 | OpenPGP (read) | 🟧 Skeleton | Needs Application-Related-Data BER-TLV parser |
 | PIV (read) | 🟧 Skeleton | Needs DER/X.509 parser from `piv/` |
@@ -86,7 +86,7 @@ has two implementations:
 
 - **`StandardCtapChannel`** — the ISO-7816 CTAP binding: SELECT the FIDO AID
   (`A0000006472F0001`), then `80 10 00 00` + command byte + CBOR. This is what
-  **NFC** uses, and works on any FIDO2 key.
+  **NFC** and keys exposing the FIDO applet on **USB CCID** use.
 - **Token2 USB tunnel** (`Token2USBFido` package + `Token2UsbFidoProvider`) — for
   a key attached over USB-C, where the standard binding isn't reachable. CTAP2 is
   tunnelled through the Token2 OTP applet (`F00000014F747001`):
@@ -94,10 +94,10 @@ has two implementations:
   status byte + CBOR. A vendor variant (`P1P2 02 0A`) applies `setMinPINLength` to
   the alphanumeric minimum.
 
-At launch `UsbFido.registerBuiltIns()` registers the provider; it recognises a key
-by its CryptoTokenKit slot name (`TOKEN2…`, since iOS exposes no USB VID/PID) and
-confirms with a tunnelled `getInfo` before claiming it. If no provider matches, or
-the key is on NFC, FIDO2 falls back to the standard binding.
+At launch `UsbFido.registerBuiltIns()` registers the optional provider. The
+CryptoTokenKit slot name (`TOKEN2…`) is only a hint. A tunnelled `getInfo` must
+succeed before the provider claims the key. Each new USB session probes its
+own key. A failed operation is never replayed on another channel.
 
 ## Layout
 
@@ -108,7 +108,7 @@ LibreKeyCompanion/
 │                   CCIDTransport (CryptoTokenKit), USBMonitor
 ├── OATH/           RFC 4226/6238 core, YKOATH applet, Base32, otpauth, TLV
 ├── Token2/         Token2 on-device OTP (PIN + fingerprint)
-├── FIDO/CTAP/      CTAP2 client, CtapChannel (NFC binding + USB provider hook)
+├── FIDO/CTAP/      CTAP2 client, CtapChannel (NFC, USB CCID, vendor tunnel)
 ├── OpenPGP/        OpenPGP card read-only (skeleton)
 ├── PIV/            PIV read-only (skeleton)
 ├── MDS/            FIDO metadata model + repository
